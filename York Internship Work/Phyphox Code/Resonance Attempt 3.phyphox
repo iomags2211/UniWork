@@ -1,0 +1,487 @@
+<phyphox version="1.10" locale="en">
+  <title>Resonance Attempt 3</title>
+  <category>Phyphox Arduino Experiments</category>
+  <icon format = "string">Res</icon>
+  <description>
+	  Uses accelerometer data from Arduino board to plot acceleration wrt time graph
+	  Then computes a fast Fourier transform of this data to plot amplitude in the frequency domain
+	  Before finally plotting a resonance curve to determine the natural frequency of the system
+  </description>
+  
+  <data-containers>
+        <!-- buffers for the raw accelerometer data -->
+        <container size="0">time</container>
+        <container size="0">accX</container>
+        <container size="0">accY</container>
+        <container size="0">accZ</container>
+        <container size="0">acc</container>
+        <container size="500">anyAcc</container>
+		
+		<!-- buffers for sampling and counts -->
+        <container size="4096">time_subrange</container>
+        <container size="1">subrange_start</container>
+        <container size="4096">accX_subrange</container>
+        <container size="4096">accY_subrange</container>
+        <container size="4096">accZ_subrange</container>
+        <container size="4096">acc_subrange</container>
+        <container size="4096">anyAcc_subrange</container>
+        <container size="1">recording_length</container>
+        <container init="256">samples</container>
+        <container size="1">actual_samples</container>
+        <container size="1">actual_samples+1</container>
+        <container size="1">arate</container>
+        <container size="1">count-1</container>
+        <container size="1">count</container>
+        <container size="1">count/2</container>
+        <container size="1">dt</container>
+        <container size="1">Dt</container>
+        <container size="1">t0</container>
+        <container size="1">t1</container>
+
+        <!-- buffers for frequencies -->
+        <container size="2048">halfFrequency</container>
+        <container size="0">f0</container>
+		<container size="0">f0_avg</container>
+		<container size="1">f1</container>
+        <container size="1">period</container>
+        <container size="1">maxf</container>
+        <container size="4096">frequency</container>
+        
+        <!-- FFT and calculations buffers -->
+        <container size="2048">fft</container>
+        <container size="2048">fftX</container>
+        <container size="2048">fftY</container>
+        <container size="2048">fftZ</container>
+        <container size="2048">fft2</container>
+        <container size="4096">fftXX</container>
+        <container size="4096">fftYX</container>
+        <container size="4096">fftZX</container>
+        <container size="4096">fftXY</container>
+        <container size="4096">fftYY</container>
+        <container size="4096">fftZY</container>
+        <container size="2048">halfFFTtempX</container>
+        <container size="2048">halfFFTtempY</container>
+        <container size="2048">halfFFTtempX2</container>
+        <container size="2048">halfFFTtempY2</container>
+
+        <!-- buffers for appending to history and plotting the actual resonance curve -->
+        <container size="0">frequencyhist</container>
+        <container size="0">amplitudehist</container>
+
+        <!-- buffers for calculating the data for the resonance curve -->
+        <container size="1">amplitude</container>
+		<container size="1">amplitudeSkewed</container>
+        <container size="1">avg</container>
+  </data-containers>
+	
+  <!-- accessing IMU data from Arduino; .ino code saved to Arduino tells it to use accelerometer -->
+  <input>
+    <bluetooth mode="notification" id="nano_ble" subscribeOnStart="false">
+        <output char="cddf1002-30f7-4671-8b43-5e40ba53514a" conversion="float32LittleEndian" offset="0">time</output>
+		<output char="cddf1002-30f7-4671-8b43-5e40ba53514a" conversion="float32LittleEndian" offset="4">accX</output>
+		<output char="cddf1002-30f7-4671-8b43-5e40ba53514a" conversion="float32LittleEndian" offset="8">accY</output>
+		<output char="cddf1002-30f7-4671-8b43-5e40ba53514a" conversion="float32LittleEndian" offset="12">accZ</output>
+		<output char="cddf1002-30f7-4671-8b43-5e40ba53514a" conversion="float32LittleEndian" offset="16">acc</output>
+    </bluetooth>
+  </input>
+	
+  <output>
+    <bluetooth id="nano_ble">
+        <config char="cddf1003-30f7-4671-8b43-5e40ba53514a" conversion="float32LittleEndian">1.0</config>
+	</bluetooth>
+  </output>
+  
+  <analysis sleep="0.2">
+		<!-- linear sum of the 3 accelerations -->
+		<add>
+			<input clear="false">accX</input>
+			<input clear="false">accY</input>
+			<input clear="false">accZ</input>
+			<output>anyAcc</output>
+		</add>
+		
+		<!-- sets the sample size to 2048 samples -->
+		<add>
+			<input type="value">2048</input>
+			<output>samples</output>
+		</add>
+	 
+		<!-- counts number of values in accX buffer -->
+		<count>
+		  <input clear="false">accX</input>
+		  <output>count</output>
+		</count>
+		
+		<!-- calculates count-1 to be used in length calculations -->
+		<subtract>
+		  <input clear="false">count</input>
+		  <input type="value">1</input>
+		  <output>count-1</output>
+		</subtract>
+		
+		<!-- determines the initial time -->
+		<first>
+		  <input clear="false">time</input>
+		  <output>t0</output>
+		</first>
+		
+		<!-- determines the final time -->
+		<subrange>
+		  <input as="from" clear="false">count-1</input>
+		  <input as="length" type="value">1</input>
+		  <input as="in" clear="false">time</input>
+		  <output>t1</output>
+		</subrange>
+		
+		<!-- determines the time difference -->
+		<subtract>
+		  <input clear="false">t1</input>
+		  <input clear="false">t0</input>
+		  <output>Dt</output>
+		</subtract>
+		
+		<!-- determines the time taken per reading -->
+		<divide>
+		  <input clear="false">Dt</input>
+		  <input clear="false">count-1</input>
+		  <output>dt</output>
+		</divide>
+		
+		<!-- counts number of values in accX buffer again -->
+		<count>
+		  <input clear="false">accX</input>
+		  <output>recording_length</output>
+		</count>
+		
+		<!-- determines where in the various buffers to start recording data using recording length and number of samples -->
+		<subtract>
+		  <input>recording_length</input>
+		  <input clear="false">samples</input>
+		  <output>subrange_start</output>
+		</subtract>
+		
+		<!-- creates new buffers for acc, anyAcc, time and accX, Y and Z starting from this new start value -->
+		<subrange>
+		  <input clear="false" as="from">subrange_start</input>
+		  <input as="in" clear="false">accX</input>
+		  <output>accX_subrange</output>
+		</subrange>
+		
+		<subrange>
+		  <input clear="false" as="from">subrange_start</input>
+		  <input as="in" clear="false">accY</input>
+		  <output>accY_subrange</output>
+		</subrange>
+		
+		<subrange>
+		  <input clear="false" as="from">subrange_start</input>
+		  <input as="in" clear="false">accZ</input>
+		  <output>accZ_subrange</output>
+		</subrange>
+		
+		<subrange> 
+			<input clear="false" as="from">subrange_start</input>
+			<input as="in" clear="false">acc</input>
+			<output>acc_subrange</output>
+		</subrange>
+		
+		<subrange> 
+			<input clear="false" as="from">subrange_start</input>
+			<input as="in" clear="false">anyAcc</input>
+			<output>anyAcc_subrange</output>
+		</subrange>
+		
+		<subrange>
+		  <input clear="false" as="from">subrange_start</input>
+		  <input as="in" clear="false">time</input>
+		  <output>time_subrange</output>
+		</subrange>
+		
+		<!-- counts number of readings in new accX buffer to determine actual number of samples -->
+		<count>
+		  <input clear="false">accX_subrange</input>
+		  <output>actual_samples</output>
+		</count>
+		
+		<!-- adds one to this value for use in later calculations -->
+		<add>
+		  <input clear="false">actual_samples</input>
+		  <input type="value">1</input>
+		  <output>actual_samples+1</output>
+		</add>
+		
+		<!-- determines the period of oscillations -->
+		<multiply>
+		  <input clear="false">actual_samples</input>
+		  <input clear="false">dt</input>
+		  <output>period</output>
+		</multiply>
+		
+		<!-- calculates 1/time period to give the lowest frequency (f1) -->
+		<divide> 
+			<input type="value">1</input>
+			<input clear="false">period</input>
+			<output>f1</output>
+		</divide>
+		
+		<!-- calculates fast Fourier transforms for accelerations in X, Y and Z -->
+		<fft>
+		  <input clear="false">accX_subrange</input>
+		  <!-- save real an imaginary parts in separate buffers -->
+		  <output as="re">fftXX</output>
+		  <output as="im">fftXY</output>
+		</fft>
+		
+		<fft>
+		  <input clear="false">accY_subrange</input>
+		  <output as="re">fftYX</output>
+		  <output as="im">fftYY</output>
+		</fft>
+		
+		<fft>
+		  <input clear="false">accZ_subrange</input>
+		  <output as="re">fftZX</output>
+		  <output as="im">fftZY</output>
+		</fft>
+		
+		<count>
+		  <input clear="false">fftXX</input>
+		  <output>count</output>
+		</count>
+		
+		<!-- calculates half the number of readings -->
+		<divide>
+		  <input clear="false">actual_samples</input>
+		  <input type="value">2</input>
+		  <output>count/2</output>
+		</divide>
+		
+		<!-- determines Nyquist frequency -->
+		<divide>
+		  <input type="value">0.5</input>
+		  <input clear="false">dt</input>
+		  <output>maxf</output>
+		</divide>
+		
+		<!-- determines acquisition rate -->
+		<divide>
+		  <input type="value">1</input>
+		  <input clear="false">dt</input>
+		  <output>arate</output>
+		</divide>
+		
+		<!-- creates a linear range of values from 0 to the acquisition rate with actual_samples+1 number of values -->
+		<!-- which is saved as the frequency buffer -->
+		<ramp>
+		  <input as="start" type="value">0</input>
+		  <input as="stop" clear="false">arate</input>
+		  <input as="length" clear="false">actual_samples+1</input>
+		  <output>frequency</output>
+		</ramp>
+		
+		<!-- take the first half of the set of values in the frequency buffer, and the buffers for the real and imaginary parts of fft(accX) -->
+		<subrange>
+		  <input as="from" type="value">1</input>
+		  <input as="to" clear="false">count/2</input>
+		  <input as="in" clear="false">frequency</input>
+		  <input as="in">fftXX</input>
+		  <input as="in">fftXY</input>
+		  <output>halfFrequency</output>
+		  <output>halfFFTtempX</output>
+		  <output>halfFFTtempY</output>
+		</subrange>
+		
+		<!-- squares the first half of real set of values -->
+		<multiply>
+		  <input clear="false">halfFFTtempX</input>
+		  <input>halfFFTtempX</input>
+		  <output>halfFFTtempX2</output>
+		</multiply>
+		
+		<!-- squares the first half of imaginary set of values -->
+		<multiply>
+		  <input clear="false">halfFFTtempY</input>
+		  <input>halfFFTtempY</input>
+		  <output>halfFFTtempY2</output>
+		</multiply>
+		
+		<!-- sums the squares for absolute value of fft(accX) -->
+		<add>
+		  <input>halfFFTtempX2</input>
+		  <input>halfFFTtempY2</input>
+		  <output>fftX</output>
+		</add>
+		
+		<!-- repeating for Y and Z accelerations -->
+		<subrange>
+		  <input as="from" type="value">1</input>
+		  <input as="to" clear="false">count/2</input>
+		  <input as="in" clear="false">frequency</input>
+		  <input as="in">fftYX</input>
+		  <input as="in">fftYY</input>
+		  <output>halfFrequency</output>
+		  <output>halfFFTtempX</output>
+		  <output>halfFFTtempY</output>
+		</subrange>
+		
+		<multiply>
+		  <input clear="false">halfFFTtempX</input>
+		  <input>halfFFTtempX</input>
+		  <output>halfFFTtempX2</output>
+		</multiply>
+		
+		<multiply>
+		  <input clear="false">halfFFTtempY</input>
+		  <input>halfFFTtempY</input>
+		  <output>halfFFTtempY2</output>
+		</multiply>
+		
+		<add>
+		  <input>halfFFTtempX2</input>
+		  <input>halfFFTtempY2</input>
+		  <output>fftY</output>
+		</add>
+		
+		<subrange>
+		  <input as="from" type="value">1</input>
+		  <input as="to" clear="false">count/2</input>
+		  <input as="in" clear="false">frequency</input>
+		  <input as="in">fftZX</input>
+		  <input as="in">fftZY</input>
+		  <output>halfFrequency</output>
+		  <output>halfFFTtempX</output>
+		  <output>halfFFTtempY</output>
+		</subrange>
+		
+		<multiply>
+		  <input clear="false">halfFFTtempX</input>
+		  <input>halfFFTtempX</input>
+		  <output>halfFFTtempX2</output>
+		</multiply>
+		
+		<multiply>
+		  <input clear="false">halfFFTtempY</input>
+		  <input>halfFFTtempY</input>
+		  <output>halfFFTtempY2</output>
+		</multiply>
+		
+		<add>
+		  <input>halfFFTtempX2</input>
+		  <input>halfFFTtempY2</input>
+		  <output>fftZ</output>
+		</add>
+		
+		<!-- sums the absolute values for the square of the total fft -->
+		<add>
+		  <input>fftX</input>
+		  <input>fftY</input>
+		  <input>fftZ</input>
+		  <output>fft2</output>
+		</add>
+		
+		<!-- square roots this value for total fft -->
+		<power>
+		  <input as="base">fft2</input>
+		  <input as="exponent" type="value">0.5</input>
+		  <output>fft</output>
+		</power>
+		
+		<!-- determines the x position of max fft amplitude to give peak frequency -->
+		<max>
+		  <input as="y" clear="false">fft</input>
+		  <input as="x" clear="false">halfFrequency</input>
+		  <output as="position" clear="false">f0</output>
+		</max>
+			
+		<!-- calculates the average peak frequency -->
+		<average>
+			<input clear="false">f0</input>
+			<output as="average" clear="false">f0_avg</output>
+		</average>
+	
+		<average>
+		  <input clear="false">anyAcc_subrange</input>
+		  <output as="average" clear="false">avg</output>
+		  <output as="stddev">amplitudeSkewed</output>
+		</average>
+		
+		<divide>
+		  <input clear="false">amplitudeSkewed</input>
+		  <input clear="false">frequency</input>
+		  <input clear="false">frequency</input>
+		  <output>amplitude</output>
+		</divide>
+		
+		<count>
+		  <input clear="false">anyAcc</input>
+		  <output>count</output>
+		</count>
+		
+		<!-- only append to history if we already have enough data -->
+		<if less="true">
+		  <input clear="false">count</input>
+		  <input type="value">250</input>
+		  <input as="false" clear="false">amplitude</input>
+		  <output clear="false">amplitudehist</output>
+		</if>
+		
+		<if less="true">
+		  <input clear="false">count</input>
+		  <input type="value">250</input>
+		  <input as="false" clear="false">frequency</input>
+		  <output clear="false">frequencyhist</output>
+		</if>
+  </analysis>
+  
+  <views>
+    <view label="Resonance Attempt 2">
+		<!-- graph of acceleration wrt time -->
+        <graph label="Acceleration" labelX="Time" unitX="s" labelY="Acceleration" unitY="m/s²" partialUpdate="true" style="lines">
+            <input axis="x">time_subrange</input>
+			<input axis="y" style="lines" linewidth="2">acc_subrange</input>
+        </graph>
+
+		<!-- graph of fft amplitude wrt frequency -->
+		<graph label="Fourier Transform" logX="false" logY="true" labelX="Frequency" unitX="Hz" labelY="FFT Amplitude" unitY="a.u.">
+			<input axis="x">halfFrequency</input>
+            <input axis="y" style="lines" lineWidth="2">fft</input>
+        </graph>
+			
+        <!-- values to be shown in Phyphox; peak frequency, samples, period, Nyquist frequency -->
+		<value label="Peak Frequency" unit="Hz"><input>f0</input></value>            
+		<value label="Average Peak Frequency" unit="Hz"><input>f0_avg</input></value>
+		<value label="Number of Samples"><input>actual_samples</input></value>
+		<value label="Period" unit="s" precision="2"><input>period</input></value>
+		<value label="Nyquist frequency" unit="Hz" precision="0"><input>maxf</input></value>
+
+		<!-- attempted resonance graph -->
+		<graph label="Resonance" labelX="Frequency" unitX="Hz" scaleMaxX="fixed" maxX="20" labelY="Amplitude" unitY="a.u." scaleMinY="fixed" minY="0">
+			<input axis="x">frequencyhist</input>
+            <input axis="y" style="lines">amplitudehist</input>
+        </graph>
+    </view>
+  </views>
+  
+  <!-- for exporting to Excel -->
+  <export>
+	<set name="Accelerations">
+		<data name="Time (s)">time_subrange</data>
+		<data name="Acceleration x (m/s²)">accX_subrange</data>
+		<data name="Acceleration y (m/s²)">accY_subrange</data>
+		<data name="Acceleration z (m/s²)">accZ_subrange</data>
+		<data name="Acceleration abs (m/s²)">acc_subrange</data>
+		<data name="Acceleration any(m/s²)">anyAcc_subrange</data>
+    </set>
+
+    <set name="FFT Spectrum">
+		<data name="Frequency (Hz)">halfFrequency</data>
+        <data name="Absolute Amplitude (a.u.)">fft</data>
+        <data name="Peak Frequency (Hz)">f0</data>
+    </set>
+
+	<set name="Resonance Graph">
+		<data name="Frequency (Hz)">frequencyhist</data>
+        <data name="Rel. amplitude (a.u.)">amplitudehist</data>
+    </set>
+  </export>
+</phyphox>
